@@ -486,11 +486,11 @@ jobs:
         run: sh tools/vm.sh start "$OS"
       # Docker as Docker's guide for RHEL installs it, with Buildx for the rebuild's compose build.
       # First what the guide removes, where it is installed: Podman, which the add-on does not
-      # support, and runc, which conflicts with the one in containerd.io. With the packages Docker
-      # recommends, as dnf installs them on a server: on EL 10, docker-ce only recommends iptables
-      # since 29.10.1 and does not start without it, and Rocky's cloud image leaves recommended
-      # packages out. Before Docker's first start, the image store of the runner (see above). The
-      # script goes in on standard input.
+      # support, and runc, which conflicts with the one in containerd.io. On EL 10 also
+      # iptables and the kernel's extra modules by name: dockerd needs both, but docker-ce only
+      # recommends iptables since 29.10.1, iptables only recommends the modules, and dnf brings
+      # neither into this image. Before Docker's first start, the image store of the runner (see
+      # above). The script goes in on standard input.
       - name: Docker from Docker's repository, Cockpit, skopeo and Python for Playwright in the machine
         env:
           PY: ${{ matrix.python }}
@@ -501,8 +501,8 @@ jobs:
           done
           dnf install -y -q dnf-plugins-core
           dnf config-manager --add-repo https://download.docker.com/linux/rhel/docker-ce.repo
-          dnf install -y -q --setopt=install_weak_deps=True docker-ce docker-ce-cli containerd.io \
-              docker-buildx-plugin docker-compose-plugin
+          dnf install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+          if [ "$(rpm -E %rhel)" -ge 10 ]; then dnf install -y -q iptables-nft kernel-modules-extra; fi
           mkdir -p /etc/docker
           echo '{"features": {"containerd-snapshotter": false}}' > /etc/docker/daemon.json
           systemctl enable docker
