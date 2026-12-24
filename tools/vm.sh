@@ -42,11 +42,13 @@ image() {
         rocky-9)
             name=Rocky-9-GenericCloud-Base-9.8-20260525.0.x86_64.qcow2
             sum=92c206cc6f790c61583247eefe87890f8828420662c17cacf247cec78ab4eec8
-            url=https://dl.rockylinux.org/pub/rocky/9/images/x86_64/$name ;;
+            url=https://dl.rockylinux.org/pub/rocky/9/images/x86_64/$name
+            vault=https://dl.rockylinux.org/vault/rocky/9.8/images/x86_64/$name ;;
         rocky-10)
             name=Rocky-10-GenericCloud-Base-10.2-20260525.0.x86_64.qcow2
             sum=9fc9e9ff16888bb68ac39b0392e25c9c92684d50c85f1cce6ab549363bbc4b48
-            url=https://dl.rockylinux.org/pub/rocky/10/images/x86_64/$name ;;
+            url=https://dl.rockylinux.org/pub/rocky/10/images/x86_64/$name
+            vault=https://dl.rockylinux.org/vault/rocky/10.2/images/x86_64/$name ;;
         *) die "unknown system $1 (rocky-9 or rocky-10)" ;;
     esac
 }
@@ -57,10 +59,20 @@ start() {
     mkdir -p "$cache" "$dir"
     if ! echo "$sum  $cache/$name" | sha256sum -c --status 2> /dev/null; then
         echo "Downloading $name"
-        # --retry-all-errors: Rocky's mirror once broke a download off with curl's error 92 (an
-        # HTTP/2 stream error), which --retry alone does not count as transient.
-        curl -fsSL --retry 3 --retry-delay 10 --retry-all-errors --max-time 900 -o "$cache/$name.part" "$url"
-        mv "$cache/$name.part" "$cache/$name"
+        rm -f "$cache/$name" "$cache/$name.part"
+        # Rocky moves a minor release's images to its vault once the next one is out. The pinned
+        # SHA-256 holds for either place.
+        for from in "$url" "$vault"; do
+            # --retry-all-errors: Rocky's mirror once broke a download off with curl's error 92 (an
+            # HTTP/2 stream error), which --retry alone does not count as transient.
+            if curl -fsSL --retry 3 --retry-delay 10 --retry-all-errors --max-time 900 \
+                -o "$cache/$name.part" "$from"; then
+                mv "$cache/$name.part" "$cache/$name"
+                break
+            fi
+            echo "vm.sh: no image from $from" >&2
+        done
+        [ -f "$cache/$name" ] || die "$name is neither at its usual place nor in Rocky's vault"
     fi
     echo "$sum  $cache/$name" | sha256sum -c - || die "$name does not match its pinned SHA-256"
     rm -f "$dir/disk.qcow2" "$dir/seed.img" "$dir/id_ed25519" "$dir/id_ed25519.pub"
