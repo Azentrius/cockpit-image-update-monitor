@@ -508,7 +508,8 @@ jobs:
           systemctl enable docker
           # skopeo as the page installs it (dnf, from the distribution), for the radar; Cockpit's
           # socket: TLS on 9090.
-          dnf install -y -q cockpit-ws cockpit-bridge cockpit-system skopeo "$PY"
+          # libatomic: for the Node that Playwright brings, not in Rocky's cloud image.
+          dnf install -y -q cockpit-ws cockpit-bridge cockpit-system skopeo libatomic "$PY"
           systemctl enable --now cockpit.socket
           if systemctl is-active --quiet firewalld; then
               firewall-cmd -q --add-port=9090/tcp
