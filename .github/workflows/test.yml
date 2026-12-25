@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -486,8 +486,11 @@ jobs:
         run: sh tools/vm.sh start "$OS"
       # Docker as Docker's guide for RHEL installs it, with Buildx for the rebuild's compose build.
       # First what the guide removes, where it is installed: Podman, which the add-on does not
-      # support, and runc, which conflicts with the one in containerd.io. Before Docker's first
-      # start, the image store of the runner (see above). The script goes in on standard input.
+      # support, and runc, which conflicts with the one in containerd.io. On EL 10 also
+      # iptables and the kernel's extra modules by name: dockerd needs both, but docker-ce only
+      # recommends iptables since 29.10.1, iptables only recommends the modules, and dnf brings
+      # neither into this image. Before Docker's first start, the image store of the runner (see
+      # above). The script goes in on standard input.
       - name: Docker from Docker's repository, Cockpit, skopeo and Python for Playwright in the machine
         env:
           PY: ${{ matrix.python }}
@@ -499,6 +502,7 @@ jobs:
           dnf install -y -q dnf-plugins-core
           dnf config-manager --add-repo https://download.docker.com/linux/rhel/docker-ce.repo
           dnf install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+          if [ "$(rpm -E %rhel)" -ge 10 ]; then dnf install -y -q iptables-nft kernel-modules-extra; fi
           mkdir -p /etc/docker
           echo '{"features": {"containerd-snapshotter": false}}' > /etc/docker/daemon.json
           systemctl enable docker
