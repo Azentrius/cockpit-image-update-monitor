@@ -1,11 +1,11 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# A throw-away virtual machine for the end-to-end tests on the RHEL rebuilds, with SELinux enforcing
-# (CI only, on a GitHub runner with KVM; never on a server). Meant to become the same file in every
-# Azentrius add-on, like tools/build-packages.sh.
+# A throw-away virtual machine for the end-to-end tests on Debian, Ubuntu and, with SELinux enforcing,
+# the RHEL rebuilds (CI only, on a GitHub runner with KVM; never on a server). The same file in every
+# Azentrius add-on that has it, like tools/build-packages.sh.
 #
-#   sh tools/vm.sh start rocky-9|rocky-10   boot the pinned cloud image, wait for SSH and cloud-init
-#   sh tools/vm.sh image rocky-9|rocky-10   the pinned image's file name (the key of the CI cache)
+#   sh tools/vm.sh start SYSTEM             boot the pinned cloud image, wait for SSH and cloud-init
+#   sh tools/vm.sh image SYSTEM             the pinned image's file name (the key of the CI cache)
 #   sh tools/vm.sh root COMMAND...          run a command as root in the machine (one shell line)
 #   sh tools/vm.sh back PORT...             make ports of 127.0.0.1 here reachable at 127.0.0.1 there
 #   sh tools/vm.sh copy DIR FILE...         copy files from here into a folder of the machine
@@ -14,11 +14,18 @@
 #   sh tools/vm.sh avc-check                fail on every SELinux denial after the mark
 #   sh tools/vm.sh avc-selftest             cause a denial on purpose and fail unless the check sees it
 #   sh tools/vm.sh logs DIR                 the console, the journal and the audit log, to DIR
+#   SYSTEM: rocky-9, rocky-10, debian-13 or ubuntu-26.04
 #
-# Needs qemu-system-x86_64, qemu-img, cloud-localds (cloud-image-utils), curl, ssh, scp, sha256sum
-# and /dev/kvm. The images are pinned by name and SHA-256, taken from the CHECKSUM files Rocky signs
-# (signatures checked against Rocky's release keys 21CB256A... for 9 and FC226859... for 10), and
-# kept in VM_CACHE between runs; the machine's own files are in VM_DIR.
+# The avc commands are for the systems with SELinux (Rocky) only.
+#
+# Needs qemu-system-x86_64, qemu-img, cloud-localds (cloud-image-utils), curl, ssh, scp, sha256sum,
+# sha512sum and /dev/kvm. The images are pinned by name and checksum and kept in VM_CACHE between
+# runs; the machine's own files are in VM_DIR. The checksums are those the distributions publish:
+#   Rocky   SHA-256 from the signed CHECKSUM files (signatures checked against Rocky's release keys
+#           21CB256A... for 9 and FC226859... for 10)
+#   Ubuntu  SHA-256 from the signed SHA256SUMS (checked against the key of Ubuntu's cloud images,
+#           D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81)
+#   Debian  SHA-512 from SHA512SUMS, which Debian does not sign (fetched over HTTPS)
 set -eu
 
 cache=${VM_CACHE:-$HOME/.cache/azentrius-vm}
@@ -37,7 +44,12 @@ denials='type=(AVC|USER_AVC|SELINUX_ERR|USER_SELINUX_ERR) '
 die() { echo "vm.sh: $*" >&2; exit 1; }
 guest() { ssh -F "$cfg" vm "$@"; }
 
+# The image's name, checksum (sum, for the tool in sumtool), place (url) and second place (vault, may
+# be empty), and whether the system has SELinux enforcing.
 image() {
+    sumtool=sha256sum
+    vault=
+    selinux=yes
     case $1 in
         rocky-9)
             name=Rocky-9-GenericCloud-Base-9.8-20260525.0.x86_64.qcow2
@@ -49,20 +61,33 @@ image() {
             sum=9fc9e9ff16888bb68ac39b0392e25c9c92684d50c85f1cce6ab549363bbc4b48
             url=https://dl.rockylinux.org/pub/rocky/10/images/x86_64/$name
             vault=https://dl.rockylinux.org/vault/rocky/10.2/images/x86_64/$name ;;
-        *) die "unknown system $1 (rocky-9 or rocky-10)" ;;
+        # "generic", not "genericcloud": Debian's usual kernel, as on a server.
+        debian-13)
+            name=debian-13-generic-amd64-20261217-2695.qcow2
+            sumtool=sha512sum
+            sum=9f1a8c1fbca490070086a4c815400a9e6da6815aabe14cc855f295177feb51b4d24eb88beeafcd8979231f7b0571b03cea264aa4a1c4eb8e18fcbcf8fb953c96
+            url=https://cloud.debian.org/images/cloud/trixie/20261217-2695/$name
+            selinux=no ;;
+        # The name with the build's date, which the file does not have where it comes from.
+        ubuntu-26.04)
+            name=ubuntu-26.04-server-cloudimg-amd64-20261212.img
+            sum=3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0
+            url=https://cloud-images.ubuntu.com/releases/resolute/release-20261212/ubuntu-26.04-server-cloudimg-amd64.img
+            selinux=no ;;
+        *) die "unknown system $1 (rocky-9, rocky-10, debian-13 or ubuntu-26.04)" ;;
     esac
 }
 
 start() {
-    image "${1:?rocky-9 or rocky-10}"
+    image "${1:?SYSTEM}"
     [ -w /dev/kvm ] || die "no access to /dev/kvm"
     mkdir -p "$cache" "$dir"
-    if ! echo "$sum  $cache/$name" | sha256sum -c --status 2> /dev/null; then
+    if ! echo "$sum  $cache/$name" | "$sumtool" -c --status 2> /dev/null; then
         echo "Downloading $name"
         rm -f "$cache/$name" "$cache/$name.part"
         # Rocky moves a minor release's images to its vault once the next one is out. The pinned
-        # SHA-256 holds for either place.
-        for from in "$url" "$vault"; do
+        # checksum holds for either place.
+        for from in "$url" $vault; do
             # --retry-all-errors: Rocky's mirror once broke a download off with curl's error 92 (an
             # HTTP/2 stream error), which --retry alone does not count as transient.
             if curl -fsSL --retry 3 --retry-delay 10 --retry-all-errors --max-time 900 \
@@ -72,9 +97,9 @@ start() {
             fi
             echo "vm.sh: no image from $from" >&2
         done
-        [ -f "$cache/$name" ] || die "$name is neither at its usual place nor in Rocky's vault"
+        [ -f "$cache/$name" ] || die "$name is not at its usual place${vault:+, nor in the vault}"
     fi
-    echo "$sum  $cache/$name" | sha256sum -c - || die "$name does not match its pinned SHA-256"
+    echo "$sum  $cache/$name" | "$sumtool" -c - || die "$name does not match its pinned checksum"
     rm -f "$dir/disk.qcow2" "$dir/seed.img" "$dir/id_ed25519" "$dir/id_ed25519.pub"
     qemu-img create -q -f qcow2 -b "$cache/$name" -F qcow2 "$dir/disk.qcow2" 20G
     ssh-keygen -q -t ed25519 -N '' -C azentrius-vm -f "$dir/id_ed25519"
@@ -87,6 +112,18 @@ users:
     ssh_authorized_keys:
       - $(cat "$dir/id_ed25519.pub")
 ssh_pwauth: false
+EOF
+    # Debian and Ubuntu: no apt of the system's own (the daily update would start with the first boot
+    # and hold the lock), and every apt-get of a test waits for the lock and leaves a dead mirror.
+    [ "$selinux" = yes ] || cat >> "$dir/user-data" << 'EOF'
+write_files:
+  - path: /etc/apt/apt.conf.d/99-azentrius-vm
+    content: |
+      APT::Periodic::Enable "0";
+      DPkg::Lock::Timeout "300";
+      Acquire::Retries "3";
+      Acquire::http::Timeout "20";
+      Acquire::https::Timeout "20";
 EOF
     printf 'instance-id: azentrius-vm\nlocal-hostname: azentrius-vm\n' > "$dir/meta-data"
     cloud-localds "$dir/seed.img" "$dir/user-data" "$dir/meta-data"
@@ -125,6 +162,11 @@ EOF
         die "no SSH to the machine after five minutes"
     fi
     guest sudo cloud-init status --wait > /dev/null 2>&1 || guest sudo cloud-init status --long || true
+    if [ "$selinux" = no ]; then
+        guest test -f /etc/apt/apt.conf.d/99-azentrius-vm || die "cloud-init did not write apt's settings"
+        guest '. /etc/os-release; echo "$PRETTY_NAME, kernel $(uname -r), security modules $(cat /sys/kernel/security/lsm)"'
+        return
+    fi
     mode=$(guest getenforce)
     [ "$mode" = Enforcing ] || die "SELinux is $mode, not Enforcing"
     guest sudo systemctl is-active --quiet auditd || die "auditd does not run: denials would go unseen"
@@ -179,7 +221,7 @@ avc_selftest() {
 
 case ${1:-} in
     start) shift; start "$@" ;;
-    image) shift; image "${1:?image: rocky-9 or rocky-10}"; echo "$name" ;;
+    image) shift; image "${1:?image: SYSTEM}"; echo "$name" ;;
     root) shift; [ $# -gt 0 ] || die "root: no command"; guest sudo "$@" ;;
     back)
         shift; [ $# -ge 1 ] || die "back: PORT..."
@@ -213,6 +255,9 @@ case ${1:-} in
         mkdir -p "$to"
         cp "$dir/console.log" "$to/" 2> /dev/null || true
         guest sudo journalctl -b --no-pager > "$to/journal.txt" 2>&1 || true
-        guest sudo cat /var/log/audit/audit.log > "$to/audit.log" 2>&1 || true ;;
-    *) sed -n '7,16p' "$0" >&2; exit 64 ;;
+        # The audit log only where there is one (Debian and Ubuntu have no auditd as they come).
+        if guest sudo test -f /var/log/audit/audit.log; then
+            guest sudo cat /var/log/audit/audit.log > "$to/audit.log" 2>&1 || true
+        fi ;;
+    *) sed -n '7,17p' "$0" >&2; exit 64 ;;
 esac
