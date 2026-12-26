@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """The add-on in a real Cockpit session, on a throw-away machine with systemd and
-Docker (CI, test workflow: job cockpit on the Ubuntu runner, job e2e-el in Rocky
-Linux VMs; never on a server with real containers). Playwright drives Chromium
+Docker (CI, test workflow: job cockpit on the Ubuntu runner, job e2e-vm in Debian,
+Ubuntu and Rocky Linux VMs; never on a server with real containers). Playwright drives Chromium
 through Cockpit's own login and shell:
 
   0. Cockpit before the add-on is installed: the errors the browser shows

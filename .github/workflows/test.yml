@@ -407,22 +407,24 @@ jobs:
           name: cockpit-session
           path: cockpit-session/
 
-  # Both end-to-end tests on the RHEL rebuilds, in a Rocky Linux VM with SELinux enforcing
-  # (tools/vm.sh: the pinned cloud image under KVM on this runner), with the .rpm of this build,
-  # Docker Engine, Buildx and Compose from Docker's repository for RHEL, and the distribution's
-  # Cockpit and skopeo. First the helpers as in the job e2e (test/e2e-server.sh as root in the
-  # machine, with the helpers and units the package installed), then the package removed; then
-  # the add-on in a real Cockpit session as in the job cockpit (test/cockpit-setup.sh and
-  # test/cockpit-session.py in the machine, dnf over the release before): the machine's
-  # cockpit.socket (TLS on 9090, forwarded here), the browser on this runner behind a Playwright
-  # server bound to 127.0.0.1 that an SSH tunnel brings into the machine (the server takes no
-  # other Host header). Each part fails on every SELinux denial between its mark and its end.
+  # Both end-to-end tests on more systems, each in a VM (tools/vm.sh: the distribution's pinned
+  # cloud image under KVM on this runner), with the package of this build, Docker Engine, Buildx and
+  # Compose from Docker's repository for the system, and the distribution's own Cockpit and skopeo:
+  # Debian 13, Ubuntu 26.04, and for the RHEL rebuilds Rocky Linux 9 and 10 with SELinux enforcing.
+  # First the helpers as in the job e2e (test/e2e-server.sh as root in the machine, with the helpers
+  # and units the package installed), then the package removed; then the add-on in a real Cockpit
+  # session as in the job cockpit (test/cockpit-setup.sh and test/cockpit-session.py in the machine,
+  # apt or dnf over the release before): the machine's cockpit.socket (TLS on 9090, forwarded here),
+  # the browser on this runner behind a Playwright server bound to 127.0.0.1 that an SSH tunnel
+  # brings into the machine (the server takes no other Host header). On Rocky Linux each part fails
+  # on every SELinux denial between its mark and its end.
   # Docker keeps the image store of the runner's Docker 28 (overlay2): a new install of Docker 29
   # takes the containerd image store, whose image IDs are the index digests, and the tests
   # compare image IDs across pushes to and pulls from their local registry; that store is a step
-  # of its own. A pilot, not yet a required check; the release waits for it like for every job.
-  e2e-el:
-    name: e2e (${{ matrix.os }}, docker-ce, SELinux enforcing)
+  # of its own. Not a required check (it takes half an hour); the release waits for it like for
+  # every job.
+  e2e-vm:
+    name: e2e (${{ matrix.name }})
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -432,8 +434,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: rocky-9, python: python3.12 }
-          - { os: rocky-10, python: python3 }
+          - { os: debian-13, name: "debian-13, docker-ce", package: deb, python: python3 }
+          - { os: ubuntu-26.04, name: "ubuntu-26.04, docker-ce", package: deb, python: python3 }
+          - { os: rocky-9, name: "rocky-9, docker-ce, SELinux enforcing", package: rpm, python: python3.12 }
+          - { os: rocky-10, name: "rocky-10, docker-ce, SELinux enforcing", package: rpm, python: python3 }
     env:
       VM_PORTS: "9090"
     steps:
@@ -475,7 +479,7 @@ jobs:
         env:
           OS: ${{ matrix.os }}
         run: echo "name=$(sh tools/vm.sh image "$OS")" >> "$GITHUB_OUTPUT"
-      - name: The cloud image (kept between runs by its pinned name; tools/vm.sh checks its SHA-256)
+      - name: The cloud image (kept between runs by its pinned name; tools/vm.sh checks its checksum)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/azentrius-vm
@@ -491,7 +495,8 @@ jobs:
       # recommends iptables since 29.10.1, iptables only recommends the modules, and dnf brings
       # neither into this image. Before Docker's first start, the image store of the runner (see
       # above). The script goes in on standard input.
-      - name: Docker from Docker's repository, Cockpit, skopeo and Python for Playwright in the machine
+      - name: Docker from Docker's repository, Cockpit, skopeo and Python for Playwright in the machine (dnf)
+        if: matrix.package == 'rpm'
         env:
           PY: ${{ matrix.python }}
         run: |
@@ -519,12 +524,41 @@ jobs:
           "$PY" -m venv /root/iu/venv
           /root/iu/venv/bin/pip install -q "$PLAYWRIGHT"
           EOF
+      # The same as Docker's guides for Debian and Ubuntu install it. The package starts dockerd, so
+      # the image store is set before; apt-get reads /dev/null, as the script is standard input here.
+      - name: Docker from Docker's repository, Cockpit, skopeo and Python for Playwright in the machine (apt)
+        if: matrix.package == 'deb'
+        run: |
+          sh tools/vm.sh copy /root/iu tools/apt-update.sh
+          sh tools/vm.sh root env PLAYWRIGHT="$(grep '^playwright==' test/requirements.txt)" sh -es << 'EOF'
+          export DEBIAN_FRONTEND=noninteractive
+          sh /root/iu/apt-update.sh < /dev/null
+          apt-get install -y -qq --no-install-recommends ca-certificates curl < /dev/null > /dev/null
+          . /etc/os-release
+          install -m 755 -d /etc/apt/keyrings
+          curl -fsSL --retry 3 --retry-all-errors "https://download.docker.com/linux/$ID/gpg" -o /etc/apt/keyrings/docker.asc
+          echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$ID $VERSION_CODENAME stable" \
+              > /etc/apt/sources.list.d/docker.list
+          sh /root/iu/apt-update.sh < /dev/null
+          mkdir -p /etc/docker
+          echo '{"features": {"containerd-snapshotter": false}}' > /etc/docker/daemon.json
+          apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
+              < /dev/null > /dev/null
+          # skopeo as the page installs it (apt-get, from the distribution), for the radar; Cockpit's
+          # socket: TLS on 9090. libatomic1: for the Node that Playwright brings, not in every cloud image.
+          apt-get install -y -qq --no-install-recommends cockpit-ws cockpit-bridge cockpit-system skopeo \
+              libatomic1 python3-venv < /dev/null > /dev/null
+          systemctl enable --now cockpit.socket
+          python3 -m venv /root/iu/venv
+          /root/iu/venv/bin/pip install -q "$PLAYWRIGHT"
+          EOF
       # Docker's packages for EL 10 need kernel-modules-extra (iptables' addrtype match for Docker's
       # NAT rules), and dnf takes it for the newest kernel, which it installs next to the image's:
       # on the kernel that runs, dockerd fails ("Extension addrtype revision 0 not supported"). So,
       # as on a server, the machine boots the kernel dnf made the default when that is not the one
       # running (on Rocky 10.2; Rocky 9.8 keeps its kernel).
       - name: The newer kernel booted, when dnf installed one
+        if: matrix.package == 'rpm'
         run: |
           running=$(sh tools/vm.sh root uname -r)
           default=$(sh tools/vm.sh root grubby --default-kernel)
@@ -547,17 +581,26 @@ jobs:
           sh tools/vm.sh root systemctl start docker
           test "$(sh tools/vm.sh root docker info --format "'{{.Driver}}'")" = overlay2
       - name: The package of this build and the tests into the machine, the package installed
+        env:
+          PACKAGE: ${{ matrix.package }}
         run: |
           tar -cf - test/e2e-server.sh test/e2e-pause.py test/cockpit-setup.sh test/cockpit-session.py |
             sh tools/vm.sh root tar -C /root/iu -xf -
-          sh tools/vm.sh copy /root/iu dist/*.rpm
-          if ls prev/*.rpm > /dev/null 2>&1; then sh tools/vm.sh copy /root/iu/prev prev/*.rpm; fi
-          sh tools/vm.sh root sh -c "'dnf install -y -q /root/iu/cockpit-image-update-monitor-*.rpm'"
-          sh tools/vm.sh root rpm -q cockpit-image-update-monitor docker-ce docker-compose-plugin containerd.io \
-            container-selinux cockpit-ws cockpit-bridge skopeo python3 selinux-policy-targeted || true
+          sh tools/vm.sh copy /root/iu "dist/"*."$PACKAGE"
+          if ls "prev/"*."$PACKAGE" > /dev/null 2>&1; then sh tools/vm.sh copy /root/iu/prev "prev/"*."$PACKAGE"; fi
+          if [ "$PACKAGE" = deb ]; then
+            sh tools/vm.sh root sh -c "'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /root/iu/cockpit-image-update-monitor_*.deb > /dev/null'"
+            sh tools/vm.sh root dpkg-query -W cockpit-image-update-monitor docker-ce docker-compose-plugin \
+              containerd.io cockpit-ws cockpit-bridge skopeo python3
+          else
+            sh tools/vm.sh root sh -c "'dnf install -y -q /root/iu/cockpit-image-update-monitor-*.rpm'"
+            sh tools/vm.sh root rpm -q cockpit-image-update-monitor docker-ce docker-compose-plugin containerd.io \
+              container-selinux cockpit-ws cockpit-bridge skopeo python3 selinux-policy-targeted || true
+          fi
           sh tools/vm.sh root docker info --format "'Docker {{.ServerVersion}}, storage driver {{.Driver}}'"
           sh tools/vm.sh root docker compose version
       - name: The SELinux check catches a denial on purpose; then the mark in the audit log
+        if: matrix.package == 'rpm'
         run: |
           sh tools/vm.sh avc-selftest
           sh tools/vm.sh avc-mark
@@ -565,26 +608,35 @@ jobs:
         timeout-minutes: 45
         shell: bash
         run: |
-          mkdir -p e2e-el
-          sh tools/vm.sh root bash /root/iu/test/e2e-server.sh 2>&1 | tee e2e-el/e2e.log
+          mkdir -p e2e-vm
+          sh tools/vm.sh root bash /root/iu/test/e2e-server.sh 2>&1 | tee e2e-vm/e2e.log
       - name: The package removed again
+        env:
+          PACKAGE: ${{ matrix.package }}
         run: |
-          sh tools/vm.sh root dnf remove -y -q cockpit-image-update-monitor
+          if [ "$PACKAGE" = deb ]; then
+            sh tools/vm.sh root env DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq cockpit-image-update-monitor
+          else
+            sh tools/vm.sh root dnf remove -y -q cockpit-image-update-monitor
+          fi
           sh tools/vm.sh root test ! -e /usr/lib/cockpit-image-updates
           sh tools/vm.sh root test ! -e /usr/share/cockpit/image-updates
       - name: No SELinux denials from the mark to the removal
+        if: matrix.package == 'rpm'
         run: sh tools/vm.sh avc-check
       # The session as in the job cockpit: its passwords made here and masked, the KEY=value lines
       # for the test into the machine (readable by root only), both logins through the forwarded
       # port, then the Playwright server here, tunnelled into the machine.
       - name: Two users and a throw-away compose project in the machine, the Playwright server here
+        env:
+          PACKAGE: ${{ matrix.package }}
         run: |
           admin_pw=$(openssl rand -hex 16)
           plain_pw=$(openssl rand -hex 16)
           echo "::add-mask::$admin_pw"
           echo "::add-mask::$plain_pw"
-          new=$(basename dist/*.rpm)
-          old=$(cd prev && ls -- *.rpm 2> /dev/null || true)
+          new=$(basename "dist/"*."$PACKAGE")
+          old=$(cd prev && ls -- *."$PACKAGE" 2> /dev/null || true)
           {
             printf 'ADMIN_USER=imgadmin\nADMIN_PW=%s\nPLAIN_USER=imgplain\nPLAIN_PW=%s\n' "$admin_pw" "$plain_pw"
             printf 'NEW_VERSION=%s\nNEW_PKG=/root/iu/%s\n' "$NEW_VERSION" "$new"
@@ -612,31 +664,33 @@ jobs:
           if [ "$up" != 1 ]; then cat "$RUNNER_TEMP/playwright-server.log"; exit 1; fi
           sh tools/vm.sh back 3333
       - name: The SELinux mark again, for the session
+        if: matrix.package == 'rpm'
         run: sh tools/vm.sh avc-mark
       - name: The add-on in Cockpit in the machine (test/cockpit-session.py as root, the browser here)
         timeout-minutes: 30
         run: |
           sh tools/vm.sh root sh -c "'cd /root/iu && set -a && . ./session.env && set +a && PLAYWRIGHT_WS=ws://127.0.0.1:3333/ venv/bin/python test/cockpit-session.py session'"
       - name: No SELinux denials during the session
+        if: matrix.package == 'rpm'
         run: sh tools/vm.sh avc-check
       - name: Report and logs
         if: always()
         env:
           OS: ${{ matrix.os }}
         run: |
-          mkdir -p e2e-el
-          sh tools/vm.sh fetch e2e-el /root/iu/session || true
-          sh tools/vm.sh logs e2e-el || true
-          cp "$RUNNER_TEMP/playwright-server.log" e2e-el/ 2> /dev/null || true
-          if [ -f e2e-el/root/iu/session/report.md ]; then
-            { echo "### $OS"; cat e2e-el/root/iu/session/report.md; } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p e2e-vm
+          sh tools/vm.sh fetch e2e-vm /root/iu/session || true
+          sh tools/vm.sh logs e2e-vm || true
+          cp "$RUNNER_TEMP/playwright-server.log" e2e-vm/ 2> /dev/null || true
+          if [ -f e2e-vm/root/iu/session/report.md ]; then
+            { echo "### $OS"; cat e2e-vm/root/iu/session/report.md; } >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Keep the logs, and the session's report and screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-${{ matrix.os }}
-          path: e2e-el/
+          path: e2e-vm/
 
   # Secrets in the files and in the whole history (gitleaks, pinned with its checksum). The
   # findings are redacted in the log; GitHub's own secret scanning with push protection runs
