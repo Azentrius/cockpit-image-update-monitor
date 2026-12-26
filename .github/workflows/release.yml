@@ -65,8 +65,8 @@ jobs:
       # also the end-to-end test, the installs, the upgrade and the real Cockpit session. The run
       # may still be going, and for a while after it ends the list of runs can show it unfinished
       # or not at all (Update Gaps 0.3.0: 20 seconds after the run ended). So ask every 20 seconds,
-      # for at most 40 minutes (the job e2e-el alone takes up to half an hour, in its Rocky Linux
-      # VMs); a finished run without success stops the release at once.
+      # for at most 40 minutes (the job e2e-vm alone takes up to half an hour, in its virtual
+      # machines); a finished run without success stops the release at once.
       - name: The test workflow passed for this commit
         timeout-minutes: 42
         env:
