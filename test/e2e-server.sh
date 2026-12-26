@@ -7,7 +7,8 @@
 # touched; everything created here is removed on exit, also after a failure or
 # an interrupt. Run it on a throw-away host or VM, never next to production
 # containers: the CI workflow runs it on a fresh GitHub runner, and with the
-# package installed in Rocky Linux VMs with SELinux enforcing (job e2e-el).
+# package installed in VMs of Debian 13, Ubuntu 26.04 and, with SELinux enforcing, Rocky Linux
+# (job e2e-vm).
 #
 # Needs: root, the helpers installed in /usr/lib/cockpit-image-updates, docker
 # compose, and two DIFFERENT builds of the same postgres major:

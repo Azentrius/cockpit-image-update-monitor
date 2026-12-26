@@ -1,7 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 # Prepares a throw-away machine for test/cockpit-session.py (CI, test workflow: job cockpit on
-# the Ubuntu runner, job e2e-el in Rocky Linux VMs; never a server with real containers):
+# the Ubuntu runner, job e2e-vm in Debian, Ubuntu and Rocky Linux VMs; never a server with real
+# containers):
 #   - two Cockpit users with the passwords given: ADMIN_USER in the administrators' group (sudo,
 #     on the RHEL rebuilds wheel), PLAIN_USER not,
 #   - no skopeo (the page installs it) and no XDG_CONFIG_HOME for everyone (see below),
@@ -26,7 +27,7 @@ if grep -q '^XDG_CONFIG_HOME=' /etc/environment 2> /dev/null; then
     echo "removing XDG_CONFIG_HOME from /etc/environment" >&2
     sed -i '/^XDG_CONFIG_HOME=/d' /etc/environment
 fi
-# The runner image brings skopeo, and the job e2e-el installs it for the end-to-end test before
+# The runner image brings skopeo, and the job e2e-vm installs it for the end-to-end test before
 # this; the page is to install it itself.
 if dpkg -s skopeo > /dev/null 2>&1; then
     echo "removing the runner's skopeo" >&2

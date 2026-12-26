@@ -50,9 +50,10 @@ local registry on port 5000, `E2E_REGISTRY_PORT`), `imgupd-test-major` and `imgu
 database majors) and `imgupd-test-build` (the rebuild), touches nothing else and cleans up on exit; a
 run that passed fails if anything of it is left behind. `E2E_MYSQL=0` skips the MariaDB and MySQL
 parts. CI runs it on a GitHub runner on every pull request and every push to `main`, so before every
-release too, and also with the `.rpm` installed in Rocky Linux 9 and 10 VMs with SELinux enforcing
-(job `e2e-el`,
-`tools/vm.sh`; a pilot, not yet a required check). Where the package is installed, the radar runs
+release too, and also with the package installed in VMs of Debian 13, Ubuntu 26.04 and, with SELinux
+enforcing, Rocky Linux 9 and 10 (job `e2e-vm`, `tools/vm.sh`; not a required check, as it takes half an
+hour). `tools/vm.sh` is the same file in every Azentrius add-on that has it, do not edit it here alone.
+Where the package is installed, the radar runs
 after every update and rollback and writes `versions.json` anew: the test waits for it before it
 writes a radar record of its own, and writes the record again before every plan that reads it. A
 new flow in the helpers gets a section there.
@@ -64,10 +65,10 @@ Cockpit's login with Playwright (`test/cockpit-setup.sh`, `test/cockpit-session.
 from the release before, the menu, errors in the browser, with and without administrative access,
 the radar set up from the page and an update with its rollback. It creates users and containers and
 installs packages, so it runs only there, never on a machine you use. Its summary lists the versions
-and every step; the artifact `cockpit-session` has screenshots. The job `e2e-el` runs the same
-session in its Rocky Linux VMs after the end-to-end test: with `dnf`, the distribution's Cockpit on
-port 9090 and the browser on the runner (`PLAYWRIGHT_WS`); its artifacts are `e2e-rocky-9` and
-`e2e-rocky-10`. A change to what the page does in Cockpit gets a step there.
+and every step; the artifact `cockpit-session` has screenshots. The job `e2e-vm` runs the same
+session in its VMs after the end-to-end test: with `apt-get` or `dnf`, the distribution's Cockpit on
+port 9090 and the browser on the runner (`PLAYWRIGHT_WS`); its artifacts are `e2e-debian-13`,
+`e2e-ubuntu-26.04`, `e2e-rocky-9` and `e2e-rocky-10`. A change to what the page does in Cockpit gets a step there.
 
 ## How the add-on is built
 
