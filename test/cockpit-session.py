@@ -140,6 +140,7 @@ def new_files(old_pkg):
 
 REFUSED_RE = re.compile(r"Refused to execute script from '([^']+)'")
 EARLY_PING_RE = re.compile(r"received message before init:\s+ping")
+BARE_ERROR_RE = re.compile(r"[A-Za-z_$][\w$]*")  # an error object without a text: its class ("ne" in Cockpit 360)
 
 
 def missed_new_file(e, fresh):
@@ -169,13 +170,24 @@ def kind(e):
     return (e[0], e[1] if e[0] != "console" else e[1].split(" because ")[0], e[2] if e[0] != "console" else "")
 
 
-def early_ping(e):
-    """Cockpit's own, whatever is installed: cockpit-ws pings on a fixed beat, and a frame the ping
-    reaches before its init message logs this in Cockpit's cockpit.js and closes its connection.
-    That is a matter of timing, so the baseline seldom has it. In the add-on's own frame it would
-    leave the page without data, and the steps above would fail."""
-    return (e[0] == "console" and bool(EARLY_PING_RE.fullmatch(e[1].strip()))
-            and e[2].split("?")[0].endswith("/base1/cockpit.js"))
+def ping_race(seen):
+    """Cockpit's own, whatever is installed (the ids of the errors): cockpit-ws pings on a fixed beat,
+    and a frame the ping reaches before its init message logs this in Cockpit's cockpit.js and closes
+    its connection. If that is a page of Cockpit's, loaded hidden for its menu icon, it may then log
+    the error it got as a bare object, such as the services page the failed cockpit.user() of its
+    hooks.ts. That is a matter of timing, so the baseline seldom has it. In the add-on's own frame it
+    would leave the page without data, and the steps above would fail."""
+    race, closed = set(), set()
+    for e in seen:
+        text, script, session = e[1].strip(), e[2].split("?")[0], (e[3], e[4])
+        if e[0] != "console":
+            continue
+        if EARLY_PING_RE.fullmatch(text) and script.endswith("/base1/cockpit.js"):
+            closed.add(session)
+            race.add(id(e))
+        elif session in closed and BARE_ERROR_RE.fullmatch(text) and script.endswith(".js") and OURS not in script:
+            race.add(id(e))
+    return race
 
 
 def poll(page, fn, seconds):
@@ -569,7 +581,8 @@ before = [x for x in errors if x[4] == "release before" and kind(x) not in BASEL
 ours = [x for x in build if OURS in x[1] + x[2]]
 note("no JavaScript error and no failed request of the add-on's files or frame", not ours,
      "; ".join(f"{k} {u} {t[:120]}" for k, t, u, _, _ in ours)[:600])
-other = [x for x in build if x not in ours and kind(x) not in BASELINE and not early_ping(x)]
+race = ping_race(errors)
+other = [x for x in build if x not in ours and kind(x) not in BASELINE and id(x) not in race]
 note("no other error in Cockpit than those it shows without the add-on", not other,
      "; ".join(f"{k} {u} {t[:120]}" for k, t, u, _, _ in other)[:600]
      or f"{len(build)} errors with this build, all of kinds Cockpit shows on its own")
